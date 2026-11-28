@@ -44,6 +44,14 @@ class ChatEndpointTests(unittest.TestCase):
     def setUp(self) -> None:
         self.client = TestClient(main.app)
 
+    def test_health_reports_configured_bot_and_model(self) -> None:
+        # The browser uses these values to show the deployment's active settings.
+        response = self.client.get("/api/health")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["model"], main.MODEL_NAME)
+        self.assertEqual(response.json()["bot_name"], main.BOT_NAME)
+
     @patch("main.client.chat.completions.create")
     def test_returns_reply_from_the_openai_compatible_model(
         self, create_completion: MagicMock

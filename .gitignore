@@ -13,3 +13,8 @@ __pycache__/
 
 # Local environment settings.
 .env
+
+# Local deployment keys, state, and private configuration.
+.deploy/
+*.pem
+deploy/config.json

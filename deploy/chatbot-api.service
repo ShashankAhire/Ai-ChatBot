@@ -7,6 +7,8 @@ After=network-online.target ollama.service
 Type=simple
 User=ec2-user
 WorkingDirectory=/opt/chatbot/backend
+# Load the selected model and optional branding/prompt overrides.
+EnvironmentFile=/opt/chatbot/backend/.env
 # Keep model settings here so the app code stays easy to run locally.
 Environment=OLLAMA_BASE_URL=http://127.0.0.1:11434/v1
 Environment=MODEL_NAME=qwen2.5:0.5b

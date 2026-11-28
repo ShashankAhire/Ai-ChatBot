@@ -9,6 +9,11 @@ type ChatMessage = {
   content: string
 }
 
+type HealthInfo = {
+  model: string
+  bot_name: string
+}
+
 const suggestions = [
   "Explain a topic in simple terms",
   "Help me brainstorm an idea",
@@ -21,7 +26,30 @@ export function App() {
   const [draft, setDraft] = useState("")
   const [isSending, setIsSending] = useState(false)
   const [error, setError] = useState("")
+  const [healthInfo, setHealthInfo] = useState<HealthInfo | null>(null)
+  const [isHealthLoading, setIsHealthLoading] = useState(true)
   const bottomRef = useRef<HTMLDivElement>(null)
+
+  useEffect(() => {
+    // Read the deployed model and bot name from the lightweight health endpoint.
+    fetch("/api/health")
+      .then((response) => {
+        if (!response.ok) throw new Error("Health check failed")
+        return response.json() as Promise<Partial<HealthInfo>>
+      })
+      .then((data) => {
+        if (data.model && data.bot_name) {
+          setHealthInfo({ model: data.model, bot_name: data.bot_name })
+        }
+      })
+      .catch(() => setHealthInfo(null))
+      .finally(() => setIsHealthLoading(false))
+  }, [])
+
+  useEffect(() => {
+    // Keep the browser tab title in sync with configured bot branding.
+    document.title = healthInfo?.bot_name ?? "Shanks Bot"
+  }, [healthInfo])
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: "smooth" })
@@ -115,7 +143,7 @@ export function App() {
             <MessageCircle className="size-5" aria-hidden="true" />
           </div>
           <div>
-            <h1 className="text-sm font-semibold tracking-tight sm:text-base">Shanks Bot</h1>
+            <h1 className="text-sm font-semibold tracking-tight sm:text-base">{healthInfo?.bot_name ?? "Shanks Bot"}</h1>
             <p className="text-xs text-muted-foreground">A chat with my locally hosted model</p>
           </div>
         </div>
@@ -123,7 +151,7 @@ export function App() {
         <div className="flex items-center gap-2 sm:gap-3">
           <div className="hidden items-center gap-2 rounded-full border border-border/70 bg-card/70 px-3 py-1.5 text-xs text-muted-foreground sm:flex">
             <span className="size-1.5 rounded-full bg-emerald-500" />
-            Qwen 2.5 · local model
+            {healthInfo?.model ?? (isHealthLoading ? "Loading model…" : "Model unavailable")} · local model
           </div>
           <Button
             type="button"
@@ -159,7 +187,7 @@ export function App() {
                 </div>
                 <h3 className="text-lg font-semibold tracking-tight sm:text-xl">Start with a question</h3>
                 <p className="mt-2 max-w-md text-sm leading-6 text-muted-foreground">
-                  I&apos;m Shanks Bot, created by Shashank Ahire, a Cloud Platform Engineer. Ask me anything and try out the model running on my server. Your conversation stays in this tab.
+                  I&apos;m {healthInfo?.bot_name ?? "Shanks Bot"}, created by Shashank Ahire, a Cloud Platform Engineer. Ask me anything and try out the model running on my server. Your conversation stays in this tab.
                 </p>
                 <div className="mt-7 flex max-w-xl flex-wrap justify-center gap-2">
                   {suggestions.map((suggestion) => (
@@ -261,6 +289,18 @@ export function App() {
             </form>
           </div>
         </section>
+        <footer className="py-4 text-center text-xs text-muted-foreground">
+          Created by{" "}
+          <a
+            href="https://www.linkedin.com/in/shashank-ahire-a5841b20b"
+            target="_blank"
+            rel="noopener noreferrer"
+            className="font-medium text-foreground underline-offset-4 hover:underline"
+          >
+            Shashank Ahire
+          </a>
+          {" "}· Cloud Platform Engineer
+        </footer>
       </main>
     </div>
   )

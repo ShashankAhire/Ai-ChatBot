@@ -1,26 +1,78 @@
 # Shanks Bot
 
-Shanks Bot is a personal chatbot created by **Shashank Ahire, Cloud Platform Engineer**. It provides a familiar, general-purpose chat interface for trying a language model hosted on his own server. The React + Vite frontend connects to a FastAPI backend, which uses the official OpenAI Python SDK to call Qwen 2.5 0.5B through Ollama's local OpenAI-compatible API.
+Shanks Bot is a small, general-purpose chat app created by **Shashank Ahire, Cloud Platform Engineer**. It provides a familiar chat interface for trying a language model hosted on your own server. The app uses React + Vite, FastAPI, Ollama, and the official OpenAI Python SDK.
+
+Created by [Shashank Ahire](https://www.linkedin.com/in/shashank-ahire-a5841b20b) · Cloud Platform Engineer
+
+## Deploy to AWS EC2 with one command
+
+The deploy script builds the frontend on your computer, launches an Amazon Linux 2023 EC2 instance, installs the selected Ollama model and backend, and configures Apache to serve the app. It does not install Node.js on EC2.
+
+### 1. Install local tools
+
+Install **Python 3.9+**, **Node.js 22+**, **npm**, and the system **OpenSSH client** (`ssh` and `scp`). Install the AWS CLI if you want to configure credentials with `aws configure`.
+
+Clone the repository and open a terminal in its folder:
+
+```bash
+git clone https://github.com/YOUR_GITHUB_NAME/shanks-bot.git
+cd shanks-bot
+python -m pip install -r deploy/requirements.txt
+```
+
+### 2. Configure AWS credentials locally
+
+Use the AWS CLI credential chain. For example, run `aws configure` and enter your access key, secret key, and default region when prompted. Alternatively, set `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, and `AWS_DEFAULT_REGION` in your terminal environment.
+
+**Never paste AWS credentials into this repository, `deploy/config.json`, or a command committed to shell history.** The script uses your local AWS credential chain and does not copy AWS keys to EC2.
+
+The AWS identity needs permission to use STS, EC2 (including key pairs, security groups, instances, and volumes), and SSM `GetParameter` for the public Amazon Linux AMI parameter.
+
+### 3. Deploy
+
+From the repository root, run:
+
+```bash
+python deploy.py --model qwen2.5:0.5b --name my-chatbot
+```
+
+The default instance is a `t3.medium`; the script uses the latest Amazon Linux 2023 x86_64 AMI and a 20 GB `gp3` root volume. It prints the chat URL and SSH command when setup is complete. The first deployment can take several minutes while AWS starts the instance and Ollama downloads the model.
+
+You can also copy `deploy/config.example.json` to `deploy/config.json` and edit the model, instance name/type, region, bot name, prompt, or SSH CIDR. `deploy/config.json` is gitignored. CLI flags override values in the config file:
+
+```bash
+python deploy.py --model qwen2.5:0.5b --name my-chatbot --instance-type t3.medium --region us-east-1
+```
+
+To limit SSH access, set `ssh_cidr` in the config file or use `--ssh-cidr YOUR_PUBLIC_IP/32` (for example `198.51.100.8/32`).
+
+### 4. Remove AWS resources when finished
+
+The saved deployment state lets the script remove the instance, security group, and key pair it created:
+
+```bash
+python deploy.py --destroy
+```
+
+Review the resources and type `yes` to confirm. To skip the prompt:
+
+```bash
+python deploy.py --destroy --yes
+```
+
+## Security and cost notes
+
+For easy class/demo access, the default security group opens **SSH (22) to `0.0.0.0/0`** and **HTTP (80) to `0.0.0.0/0`**. Restrict SSH with `--ssh-cidr` whenever possible. The demo uses HTTP and has no login, so do not use it for private conversations or expose it broadly. The EC2 instance and storage incur AWS charges while they exist; run `python deploy.py --destroy` when finished. AWS credentials remain on your computer.
 
 ## Run locally
 
-### 1. Install and start the model
-
-Install [Ollama](https://ollama.com/download), then download the model:
+Install [Ollama](https://ollama.com/download) and download a model:
 
 ```bash
 ollama pull qwen2.5:0.5b
 ```
 
-Ollama normally starts its local service automatically. If it is not running, start it in a separate terminal:
-
-```bash
-ollama serve
-```
-
-### 2. Start the API
-
-Use Python 3.9 or newer. From the project root, create and activate a virtual environment, then install the backend packages.
+In one terminal, create a virtual environment from the repository root and start FastAPI:
 
 Windows PowerShell:
 
@@ -40,117 +92,27 @@ pip install -r backend/requirements.txt
 uvicorn main:app --app-dir backend --reload --host 127.0.0.1 --port 8000
 ```
 
-Check `http://127.0.0.1:8000/api/health` for the API status.
-
-### 3. Start the frontend
-
-Use Node.js 22 or newer. In a second terminal:
+In a second terminal, run the Vite frontend (Node.js 22+):
 
 ```bash
 cd frontend
-npm ci
+npm ci --include=optional
 npm run dev
 ```
 
-Open the local URL shown by Vite. The Vite development server proxies `/api` requests to FastAPI.
-
-## How chat memory works
-
-The browser keeps the messages in page memory and sends the conversation with each request. New chat or a page refresh clears it; nothing is saved to disk. The backend includes at most the latest eight messages and 2,000 characters in a model request, which keeps the prompt modest for the EC2 instance.
-
-## Deploy to Amazon Linux 2023 on EC2
-
-The deployment below assumes an x86-64 Amazon Linux 2023 `t3.medium` and Apache `httpd`. Ollama hosts the model locally; Apache serves the built frontend and forwards `/api` to FastAPI.
-
-### 1. Install the server packages and model
-
-Connect to the instance over SSH. Install the required packages and Ollama:
-
-```bash
-sudo dnf update -y
-sudo dnf install -y httpd python3 python3-pip zstd
-curl -fsSL https://ollama.com/install.sh | sh
-sudo systemctl enable --now ollama
-ollama pull qwen2.5:0.5b
-```
-
-The Ollama service should listen on localhost at port `11434`. Do not open that port in the EC2 security group.
-
-### 2. Build and upload the app
-
-On your computer, build the frontend and create a remote upload directory:
-
-```bash
-cd frontend
-npm ci
-npm run build
-cd ..
-ssh -i path/to/your-key.pem ec2-user@EC2_PUBLIC_IP "mkdir -p ~/chatbot-upload"
-scp -i path/to/your-key.pem -r frontend/dist ec2-user@EC2_PUBLIC_IP:~/chatbot-upload/chatbot-dist
-scp -i path/to/your-key.pem -r backend deploy ec2-user@EC2_PUBLIC_IP:~/chatbot-upload/
-```
-
-Replace `EC2_PUBLIC_IP` with the instance's public IPv4 address. On EC2, install the backend and copy the frontend files:
-
-On Windows PowerShell, if OpenSSH reports that the PEM key has bad permissions, remove inherited/group access and grant read access to your account:
-
-```powershell
-$keyPath = ".\your-key.pem"
-icacls $keyPath /inheritance:r
-icacls $keyPath /remove "BUILTIN\Users" "NT AUTHORITY\Authenticated Users" "Everyone"
-icacls $keyPath /grant:r "$($env:USERNAME):(R)"
-```
-
-```bash
-sudo mkdir -p /opt/chatbot/backend /var/www/chatbot
-sudo cp -r ~/chatbot-upload/backend/. /opt/chatbot/backend/
-sudo chown -R ec2-user:ec2-user /opt/chatbot/backend
-python3 -m venv /opt/chatbot/backend/.venv
-/opt/chatbot/backend/.venv/bin/pip install -r /opt/chatbot/backend/requirements.txt
-sudo cp -r ~/chatbot-upload/chatbot-dist/. /var/www/chatbot/
-sudo chmod -R a+rX /var/www/chatbot
-```
-
-### 3. Configure the services
-
-Copy the included systemd and Apache configuration files, then start the services:
-
-```bash
-sudo cp ~/chatbot-upload/deploy/chatbot-api.service /etc/systemd/system/
-sudo cp ~/chatbot-upload/deploy/httpd-chatbot.conf /etc/httpd/conf.d/chatbot.conf
-sudo httpd -t
-sudo systemctl daemon-reload
-sudo systemctl enable --now chatbot-api httpd
-```
-
-Confirm that `ollama` is also running:
-
-```bash
-sudo systemctl status ollama chatbot-api httpd
-```
-
-Open `http://EC2_PUBLIC_IP` in a browser. In the EC2 security group, allow SSH only from your IP and allow HTTP port 80 only from the IP ranges that should use the demo. Do not open ports 8000 or 11434.
-
-This learning deployment uses plain HTTP and has no login. Do not use it for private conversations or expose it broadly; add HTTPS and authentication before any wider use. A `t3.medium` can run this small quantized model on CPU for low-concurrency learning, but responses may be slow and sustained CPU usage can consume burst credits.
-
-### Useful service checks
-
-```bash
-sudo journalctl -u chatbot-api -f
-sudo journalctl -u ollama -f
-curl http://127.0.0.1:8000/api/health
-```
+Open the local URL shown by Vite. The development server forwards `/api` requests to FastAPI. The browser keeps chat history only for the current page; refreshing or starting a new chat clears it.
 
 ## Troubleshooting
 
-- If SELinux is `Enforcing` and Apache returns `503` while `curl http://127.0.0.1:8000/api/health` works, allow Apache to connect to the backend: `sudo setsebool -P httpd_can_network_connect 1`.
-- Building `frontend/` requires Node.js 22 or newer. Vite 8 does not run on Node.js 18.
+- If deployment reports missing AWS credentials, run `aws configure` or set the standard AWS environment variables in the same terminal.
+- If Apache returns `503` while `curl http://127.0.0.1:8000/api/health` works and SELinux is `Enforcing`, allow Apache to connect to the backend with `sudo setsebool -P httpd_can_network_connect 1`.
+- Building `frontend/` requires Node.js 22 or newer; Vite 8 does not run on Node.js 18.
+- If SSH cannot read the generated key on Windows, the script uses `icacls` to disable inheritance and grant the current user read access. The key and deployment state are stored under the gitignored `.deploy/` folder.
 
-## Run the focused backend test
+## Tests
 
-With the backend requirements installed and the virtual environment activated:
+Backend tests (run from `backend/`):
 
 ```bash
-cd backend
-python -m unittest discover -s tests
+python -m unittest discover -s tests -v
 ```

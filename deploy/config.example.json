@@ -1,0 +1,9 @@
+{
+  "model": "qwen2.5:0.5b",
+  "name": "shanks-bot",
+  "instance_type": "t3.medium",
+  "region": null,
+  "bot_name": "Shanks Bot",
+  "system_prompt": null,
+  "ssh_cidr": "0.0.0.0/0"
+}

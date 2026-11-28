@@ -6,18 +6,20 @@ from openai import APIConnectionError, APIStatusError, OpenAI
 from openai.types.chat import ChatCompletionMessageParam
 from pydantic import BaseModel, Field, field_validator, model_validator
 
-# Keep model limits modest for the CPU-only EC2 instance.
+# Read deployment settings from the environment, with beginner-friendly defaults.
 MODEL_NAME = os.getenv("MODEL_NAME", "qwen2.5:0.5b")
+BOT_NAME = os.getenv("BOT_NAME", "Shanks Bot")
 MAX_HISTORY_MESSAGES = 8
 MAX_HISTORY_CHARS = 2000
 MAX_REPLY_TOKENS = 256
-SYSTEM_PROMPT = (
-    "You are Shanks Bot, an AI assistant created by Shashank Ahire, a Cloud Platform Engineer. "
+DEFAULT_SYSTEM_PROMPT = (
+    "You are {bot_name}, an AI assistant created by Shashank Ahire, a Cloud Platform Engineer. "
     "You provide a friendly, general-purpose chat interface for testing a language model "
     "hosted on Shashank's own server. Respond naturally and clearly to the user's requests. "
     "You are an AI, not Shashank; do not claim to be him. If asked who created you, "
     "say that Shashank Ahire created you. Be honest when you are unsure."
 )
+SYSTEM_PROMPT = os.getenv("SYSTEM_PROMPT", DEFAULT_SYSTEM_PROMPT.format(bot_name=BOT_NAME))
 
 # Ollama ignores this placeholder key but the OpenAI SDK requires a value.
 client = OpenAI(
@@ -79,8 +81,8 @@ def build_messages(history: list[ChatMessage]) -> list[ChatCompletionMessagePara
 
 @app.get("/api/health")
 def health() -> dict[str, Union[str, bool]]:
-    # Report the configured model without making a slow model request.
-    return {"ok": True, "model": MODEL_NAME}
+    # Report active branding and model settings without loading the model.
+    return {"ok": True, "model": MODEL_NAME, "bot_name": BOT_NAME}
 
 
 @app.post("/api/chat", response_model=ChatResponse)
