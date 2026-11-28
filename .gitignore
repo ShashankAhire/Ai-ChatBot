@@ -1,8 +1,15 @@
-# Reference materials
+# Reference materials are provided separately.
 Reference Code/
 
-# Python environments & caches
+# Frontend build and dependencies.
+frontend/node_modules/
+frontend/dist/
+
+# Local Python environments and bytecode caches.
 .venv/
 venv/
 __pycache__/
-*.pyc
+*.py[cod]
+
+# Local environment settings.
+.env

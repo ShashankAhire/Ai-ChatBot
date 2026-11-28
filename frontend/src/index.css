@@ -1,0 +1,89 @@
+@import "tailwindcss";
+@import "tw-animate-css";
+@import "shadcn/tailwind.css";
+@import "@fontsource-variable/geist";
+
+@custom-variant dark (&:is(.dark *));
+
+@theme inline {
+  --font-sans: "Geist Variable", sans-serif;
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --color-destructive: var(--destructive);
+  --radius-sm: calc(var(--radius) * 0.6);
+  --radius-md: calc(var(--radius) * 0.8);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) * 1.4);
+}
+
+:root {
+  color-scheme: light;
+  --background: oklch(0.985 0.004 85);
+  --foreground: oklch(0.2 0.025 260);
+  --card: oklch(1 0 0);
+  --card-foreground: oklch(0.2 0.025 260);
+  --primary: oklch(0.52 0.19 256);
+  --primary-foreground: oklch(0.99 0 0);
+  --muted: oklch(0.96 0.008 255);
+  --muted-foreground: oklch(0.52 0.025 260);
+  --border: oklch(0.91 0.012 255);
+  --input: oklch(0.91 0.012 255);
+  --ring: oklch(0.7 0.12 256);
+  --destructive: oklch(0.56 0.22 25);
+  --radius: 0.75rem;
+}
+
+.dark {
+  color-scheme: dark;
+  --background: oklch(0.16 0.02 260);
+  --foreground: oklch(0.96 0.008 255);
+  --card: oklch(0.2 0.02 260);
+  --card-foreground: oklch(0.96 0.008 255);
+  --primary: oklch(0.72 0.13 256);
+  --primary-foreground: oklch(0.17 0.03 260);
+  --muted: oklch(0.26 0.02 260);
+  --muted-foreground: oklch(0.7 0.02 255);
+  --border: oklch(1 0 0 / 12%);
+  --input: oklch(1 0 0 / 15%);
+  --ring: oklch(0.62 0.1 256);
+  --destructive: oklch(0.7 0.18 25);
+}
+
+@layer base {
+  * {
+    @apply border-border outline-ring/50;
+  }
+
+  html {
+    @apply font-sans;
+  }
+
+  body {
+    @apply min-h-screen bg-background text-foreground antialiased;
+    margin: 0;
+    min-width: 320px;
+  }
+}
+
+.chat-background {
+  background:
+    radial-gradient(ellipse at 12% 0%, oklch(0.94 0.045 256 / 55%), transparent 42%),
+    radial-gradient(ellipse at 92% 18%, oklch(0.96 0.035 82 / 60%), transparent 34%),
+    var(--background);
+}
+
+.dark .chat-background {
+  background:
+    radial-gradient(ellipse at 12% 0%, oklch(0.28 0.06 256 / 40%), transparent 42%),
+    radial-gradient(ellipse at 92% 18%, oklch(0.25 0.04 82 / 35%), transparent 34%),
+    var(--background);
+}
