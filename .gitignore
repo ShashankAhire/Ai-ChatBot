@@ -1,0 +1,8 @@
+# Reference materials
+Reference Code/
+
+# Python environments & caches
+.venv/
+venv/
+__pycache__/
+*.pyc
