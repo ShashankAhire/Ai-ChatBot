@@ -451,7 +451,7 @@ def provision_ec2(public_ip: str, key_path: Path, options: Dict[str, Any]) -> No
             "set -e",
             "echo '[EC2 1/5] Updating OS packages and installing Apache, Python, and zstd...'",
             "sudo dnf update -y",
-            "sudo dnf install -y httpd python3 python3-pip zstd curl",
+            "sudo dnf install -y httpd python3 python3-pip zstd",
             "echo '[EC2 2/5] Installing Ollama...'",
             "curl -fsSL https://ollama.com/install.sh | sh",
             "sudo systemctl enable --now ollama",
