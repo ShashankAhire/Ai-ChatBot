@@ -26,7 +26,7 @@ Use the AWS CLI credential chain. For example, run `aws configure` and enter you
 
 **Never paste AWS credentials into this repository, `deploy/config.json`, or a command committed to shell history.** The script uses your local AWS credential chain and does not copy AWS keys to EC2.
 
-The AWS identity needs permission to use STS, EC2 (including key pairs, security groups, instances, and volumes), and SSM `GetParameter` for the public Amazon Linux AMI parameter.
+The AWS managed **AmazonEC2FullAccess** policy works without an additional SSM permission. The script first looks up the Amazon Linux AMI through SSM, then falls back to EC2 `DescribeImages` if SSM access is denied. For a custom least-privilege policy, allow the required EC2 actions and either SSM `GetParameter` or EC2 `DescribeImages`, plus the other AWS operations used by deployment.
 
 ### 3. Deploy
 

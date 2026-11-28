@@ -170,6 +170,17 @@ def lock_key_permissions(key_path: Path) -> None:
         key_path.chmod(0o600)
 
 
+def remove_local_file(path: Path) -> None:
+    # Restore delete permission before removing a Windows SSH private key.
+    if not path.exists():
+        return
+    if os.name == "nt":
+        user_name = subprocess.check_output(["whoami"], text=True).strip()
+        run_command(["icacls", str(path), "/grant", "{}:(F)".format(user_name)])
+        os.chmod(str(path), 0o600)
+    path.unlink()
+
+
 def save_state(state: Dict[str, Any]) -> None:
     # Save each created resource as soon as possible for safe cleanup after failure.
     DEPLOY_DIR.mkdir(parents=True, exist_ok=True)
@@ -231,8 +242,7 @@ def create_key_pair(ec2: Any, name: str, state: Dict[str, Any]) -> Path:
     except Exception:
         # AWS only returns private key material once, so remove the remote key if saving failed.
         ec2.delete_key_pair(KeyName=key_name)
-        if key_path.exists():
-            key_path.unlink()
+        remove_local_file(key_path)
         raise
     return key_path
 
@@ -271,9 +281,34 @@ def create_security_group(
     return group_id
 
 
-def find_ami(ssm: Any) -> str:
-    # SSM resolves the latest Amazon Linux 2023 x86_64 image for this region.
-    return ssm.get_parameter(Name=AMI_PARAMETER)["Parameter"]["Value"]
+def find_ami(ssm: Any, ec2: Any) -> str:
+    # Prefer the public SSM parameter, then use EC2 when SSM access is unavailable.
+    from botocore.exceptions import ClientError
+
+    try:
+        return ssm.get_parameter(Name=AMI_PARAMETER)["Parameter"]["Value"]
+    except ClientError:
+        print("SSM AMI lookup failed; falling back to EC2 DescribeImages...", flush=True)
+
+    # Read every matching page before comparing image creation dates.
+    pages = ec2.get_paginator("describe_images").paginate(
+        Owners=["amazon"],
+        Filters=[
+            {"Name": "name", "Values": ["al2023-ami-2023*-x86_64"]},
+            {"Name": "architecture", "Values": ["x86_64"]},
+            {"Name": "state", "Values": ["available"]},
+        ],
+    )
+    images = [
+        image
+        for page in pages
+        for image in page.get("Images", [])
+        if "minimal" not in image.get("Name", "").lower() and image.get("CreationDate")
+    ]
+    if not images:
+        raise RuntimeError("No available non-minimal Amazon Linux 2023 x86_64 AMI was found.")
+    latest_image = max(images, key=lambda image: image["CreationDate"])
+    return latest_image["ImageId"]
 
 
 def launch_instance(ec2: Any, image_id: str, instance_type: str, key_name: str,
@@ -512,7 +547,7 @@ def deploy(options: Dict[str, Any]) -> None:
 
     step(4, 7, "Launching EC2 and waiting for SSH")
     print("Resolving the latest Amazon Linux 2023 AMI...", flush=True)
-    image_id = find_ami(ssm)
+    image_id = find_ami(ssm, ec2)
     print("Launching {} ({})...".format(options["name"], options["instance_type"]), flush=True)
     instance_id = launch_instance(
         ec2,
@@ -665,8 +700,7 @@ def destroy(args: argparse.Namespace) -> None:
         local_key_path = Path(key_path).resolve()
         if DEPLOY_DIR.resolve() not in local_key_path.parents:
             raise RuntimeError("Saved key path is outside .deploy; refusing to remove it.")
-        if local_key_path.exists():
-            local_key_path.unlink()
+        remove_local_file(local_key_path)
     STATE_PATH.unlink(missing_ok=True)
     print("Deployment removed. Check the AWS console for any manually created resources.", flush=True)
 
