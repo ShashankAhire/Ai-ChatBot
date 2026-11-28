@@ -1,5 +1,5 @@
 import os
-from typing import Literal
+from typing import Literal, Union
 
 from fastapi import FastAPI, HTTPException
 from openai import APIConnectionError, APIStatusError, OpenAI
@@ -78,7 +78,7 @@ def build_messages(history: list[ChatMessage]) -> list[ChatCompletionMessagePara
 
 
 @app.get("/api/health")
-def health() -> dict[str, str | bool]:
+def health() -> dict[str, Union[str, bool]]:
     # Report the configured model without making a slow model request.
     return {"ok": True, "model": MODEL_NAME}
 

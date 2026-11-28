@@ -20,7 +20,7 @@ ollama serve
 
 ### 2. Start the API
 
-Use Python 3.10 or newer. From the project root, create and activate a virtual environment, then install the backend packages.
+Use Python 3.9 or newer. From the project root, create and activate a virtual environment, then install the backend packages.
 
 Windows PowerShell:
 
@@ -68,10 +68,10 @@ Connect to the instance over SSH. Install the required packages and Ollama:
 
 ```bash
 sudo dnf update -y
-sudo dnf install -y httpd python3 python3-pip
+sudo dnf install -y httpd python3 python3-pip zstd
 curl -fsSL https://ollama.com/install.sh | sh
 sudo systemctl enable --now ollama
-sudo -u ollama ollama pull qwen2.5:0.5b
+ollama pull qwen2.5:0.5b
 ```
 
 The Ollama service should listen on localhost at port `11434`. Do not open that port in the EC2 security group.
@@ -85,12 +85,21 @@ cd frontend
 npm ci
 npm run build
 cd ..
-ssh ec2-user@EC2_PUBLIC_IP "mkdir -p ~/chatbot-upload"
-scp -r frontend/dist ec2-user@EC2_PUBLIC_IP:~/chatbot-upload/chatbot-dist
-scp -r backend deploy ec2-user@EC2_PUBLIC_IP:~/chatbot-upload/
+ssh -i path/to/your-key.pem ec2-user@EC2_PUBLIC_IP "mkdir -p ~/chatbot-upload"
+scp -i path/to/your-key.pem -r frontend/dist ec2-user@EC2_PUBLIC_IP:~/chatbot-upload/chatbot-dist
+scp -i path/to/your-key.pem -r backend deploy ec2-user@EC2_PUBLIC_IP:~/chatbot-upload/
 ```
 
 Replace `EC2_PUBLIC_IP` with the instance's public IPv4 address. On EC2, install the backend and copy the frontend files:
+
+On Windows PowerShell, if OpenSSH reports that the PEM key has bad permissions, remove inherited/group access and grant read access to your account:
+
+```powershell
+$keyPath = ".\your-key.pem"
+icacls $keyPath /inheritance:r
+icacls $keyPath /remove "BUILTIN\Users" "NT AUTHORITY\Authenticated Users" "Everyone"
+icacls $keyPath /grant:r "$($env:USERNAME):(R)"
+```
 
 ```bash
 sudo mkdir -p /opt/chatbot/backend /var/www/chatbot
@@ -131,6 +140,11 @@ sudo journalctl -u chatbot-api -f
 sudo journalctl -u ollama -f
 curl http://127.0.0.1:8000/api/health
 ```
+
+## Troubleshooting
+
+- If SELinux is `Enforcing` and Apache returns `503` while `curl http://127.0.0.1:8000/api/health` works, allow Apache to connect to the backend: `sudo setsebool -P httpd_can_network_connect 1`.
+- Building `frontend/` requires Node.js 22 or newer. Vite 8 does not run on Node.js 18.
 
 ## Run the focused backend test
 
