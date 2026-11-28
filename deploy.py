@@ -49,6 +49,31 @@ def parse_args() -> argparse.Namespace:
     return parser.parse_args()
 
 
+def step(current: int, total: int, message: str) -> None:
+    # Show the current phase and remaining work before it starts.
+    print(
+        "\n[Step {}/{}] {} ({} steps remaining)...".format(
+            current, total, message, total - current
+        ),
+        flush=True,
+    )
+
+
+def print_deployment_checklist() -> None:
+    # Print the full roadmap before slow local or AWS operations begin.
+    print(
+        "Deployment checklist:\n"
+        "  1. Verify local tools and AWS credentials\n"
+        "  2. Build the frontend locally\n"
+        "  3. Create the key pair and security group\n"
+        "  4. Launch EC2 and wait for SSH\n"
+        "  5. Upload the app files\n"
+        "  6. Provision EC2 (packages, Ollama, model, API, Apache)\n"
+        "  7. Verify /api/health",
+        flush=True,
+    )
+
+
 def read_config(path: Path) -> Dict[str, Any]:
     # A missing personal config is fine; defaults are provided below.
     if not path.exists():
@@ -292,16 +317,23 @@ def launch_instance(ec2: Any, image_id: str, instance_type: str, key_name: str,
 
 
 def wait_for_public_ip(ec2: Any, instance_id: str) -> str:
-    # Wait until AWS has assigned the public IPv4 address as well as starting the VM.
-    ec2.get_waiter("instance_running").wait(InstanceIds=[instance_id])
-    for _ in range(60):
+    # Poll EC2 so the terminal can show a heartbeat while startup is in progress.
+    deadline = time.monotonic() + 600
+    next_update = time.monotonic() + 15
+    while time.monotonic() < deadline:
         response = ec2.describe_instances(InstanceIds=[instance_id])
         instance = response["Reservations"][0]["Instances"][0]
+        state = instance["State"]["Name"]
+        if state in ("shutting-down", "terminated"):
+            raise RuntimeError("The EC2 instance entered state '{}' before becoming ready.".format(state))
         public_ip = instance.get("PublicIpAddress")
-        if public_ip:
+        if state == "running" and public_ip:
             return public_ip
+        if time.monotonic() >= next_update:
+            print("Still waiting for EC2 public IP...", flush=True)
+            next_update = time.monotonic() + 15
         time.sleep(5)
-    raise RuntimeError("The instance started but did not receive a public IPv4 address.")
+    raise RuntimeError("EC2 did not reach running state with a public IPv4 address in time.")
 
 
 def ssh_base(key_path: Path) -> List[str]:
@@ -313,14 +345,18 @@ def ssh_base(key_path: Path) -> List[str]:
 
 
 def wait_for_ssh(public_ip: str, timeout_seconds: int = 300) -> None:
-    # Cloud-init needs a short time after EC2 reports the instance as running.
-    deadline = time.time() + timeout_seconds
-    while time.time() < deadline:
+    # Cloud-init needs time after EC2 starts; report progress during the wait.
+    deadline = time.monotonic() + timeout_seconds
+    next_update = time.monotonic() + 15
+    while time.monotonic() < deadline:
         try:
             with socket.create_connection((public_ip, 22), timeout=3):
                 print("SSH is reachable at {}.".format(public_ip))
                 return
         except OSError:
+            if time.monotonic() >= next_update:
+                print("Still waiting for SSH on {}...".format(public_ip), flush=True)
+                next_update = time.monotonic() + 15
             time.sleep(5)
     raise RuntimeError("SSH did not become reachable. Check the instance status and SSH CIDR.")
 
@@ -344,7 +380,7 @@ def remote_host(public_ip: str) -> str:
     return "ec2-user@{}".format(public_ip)
 
 
-def deploy_to_instance(public_ip: str, key_path: Path, options: Dict[str, Any]) -> None:
+def upload_app_files(public_ip: str, key_path: Path) -> None:
     host = remote_host(public_ip)
     ssh = ssh_base(key_path)
     run_command(ssh + [host, "mkdir -p ~/chatbot-upload"])
@@ -357,16 +393,38 @@ def deploy_to_instance(public_ip: str, key_path: Path, options: Dict[str, Any]) 
     ]
     run_command(scp, cwd=ROOT)
 
+
+def health_check_command(model_name: str) -> str:
+    # Check both the API status and the selected model name from the JSON response.
+    expected_model = shlex.quote(model_name)
+    return (
+        "curl --fail --silent http://127.0.0.1/api/health | "
+        "python3 -c 'import json,sys; d=json.load(sys.stdin); "
+        "print(json.dumps(d)); sys.exit(0 if d.get(\"ok\") is True "
+        "and d.get(\"model\") == sys.argv[1] else 1)' {}"
+    ).format(expected_model)
+
+
+def provision_ec2(public_ip: str, key_path: Path, options: Dict[str, Any]) -> None:
+    host = remote_host(public_ip)
+    ssh = ssh_base(key_path)
     env_base64 = base64.b64encode(make_env_file(options).encode("utf-8")).decode("ascii")
     model = shlex.quote(options["model"])
+    health_check = health_check_command(options["model"])
     setup_script = "\n".join(
         [
             "set -e",
+            "echo '[EC2 1/5] Updating OS packages and installing Apache, Python, and zstd...'",
             "sudo dnf update -y",
             "sudo dnf install -y httpd python3 python3-pip zstd curl",
+            "echo '[EC2 2/5] Installing Ollama...'",
             "curl -fsSL https://ollama.com/install.sh | sh",
             "sudo systemctl enable --now ollama",
+            "echo {}".format(shlex.quote(
+                "[EC2 3/5] Pulling model {} (this may take a moment)...".format(options["model"])
+            )),
             "ollama pull {}".format(model),
+            "echo '[EC2 4/5] Setting up Python virtual environment and FastAPI dependencies...'",
             "sudo install -d -o ec2-user -g ec2-user /opt/chatbot/backend /var/www/chatbot",
             "sudo cp -r ~/chatbot-upload/backend/. /opt/chatbot/backend/",
             "sudo python3 -m venv /opt/chatbot/backend/.venv",
@@ -374,6 +432,7 @@ def deploy_to_instance(public_ip: str, key_path: Path, options: Dict[str, Any]) 
             "echo {} | base64 -d | sudo tee /opt/chatbot/backend/.env >/dev/null".format(env_base64),
             "sudo chown root:ec2-user /opt/chatbot/backend/.env",
             "sudo chmod 640 /opt/chatbot/backend/.env",
+            "echo '[EC2 5/5] Configuring Apache httpd, systemd service, and checking /api/health...'",
             "sudo cp -r ~/chatbot-upload/dist/. /var/www/chatbot/",
             "sudo chmod -R a+rX /var/www/chatbot",
             "sudo cp ~/chatbot-upload/deploy/chatbot-api.service /etc/systemd/system/",
@@ -383,15 +442,23 @@ def deploy_to_instance(public_ip: str, key_path: Path, options: Dict[str, Any]) 
             "sudo httpd -t",
             "sudo systemctl daemon-reload",
             "sudo systemctl enable --now chatbot-api httpd",
+            "verified=0",
             "for attempt in $(seq 1 60); do",
-            "  if curl --fail --silent http://127.0.0.1/api/health | python3 -c 'import json,sys; d=json.load(sys.stdin); sys.exit(0 if d.get(\"ok\") is True and d.get(\"model\") == sys.argv[1] else 1)' {}; then break; fi".format(model),
+            "  if {}; then verified=1; break; fi".format(health_check),
             "  sleep 5",
             "done",
-            "test \"$(curl --fail --silent http://127.0.0.1/api/health | python3 -c 'import json,sys; print(json.load(sys.stdin).get(\"model\", \"\"))')\" = {}".format(model),
-            "curl --fail --silent http://127.0.0.1/api/health",
+            "test \"$verified\" -eq 1",
         ]
     )
-    run_command(ssh + [host, setup_script], label="Installing Ollama, the model, API, and Apache on EC2...")
+    run_command(ssh + [host, setup_script], label="Running the EC2 setup steps above...")
+
+
+def verify_deployment(public_ip: str, key_path: Path, model_name: str) -> None:
+    # Repeat the health check as a final, separately numbered deployment step.
+    run_command(
+        ssh_base(key_path) + [remote_host(public_ip), health_check_command(model_name)],
+        label="Checking the live /api/health response...",
+    )
 
 
 def build_frontend() -> None:
@@ -403,6 +470,7 @@ def build_frontend() -> None:
 
 
 def deploy(options: Dict[str, Any]) -> None:
+    print_deployment_checklist()
     # Import boto3 only for deploy/destroy so --help works without extra packages.
     try:
         import boto3
@@ -411,6 +479,8 @@ def deploy(options: Dict[str, Any]) -> None:
 
     if STATE_PATH.exists():
         raise RuntimeError("{} already exists. Destroy that deployment before creating another.".format(STATE_PATH))
+
+    step(1, 7, "Verifying local tools and AWS credentials")
     preflight()
     session = boto3.Session(region_name=options["region"])
     identity = session.client("sts").get_caller_identity()
@@ -418,6 +488,8 @@ def deploy(options: Dict[str, Any]) -> None:
     if not region:
         raise RuntimeError("No AWS region is configured. Set AWS_DEFAULT_REGION or pass --region.")
     print("AWS identity verified for account {} in {}.".format(identity["Account"], region))
+
+    step(2, 7, "Installing frontend dependencies and building locally")
     build_frontend()
 
     state: Dict[str, Any] = {
@@ -431,17 +503,17 @@ def deploy(options: Dict[str, Any]) -> None:
     save_state(state)
     ec2 = session.client("ec2")
     ssm = session.client("ssm")
+
+    step(3, 7, "Creating the key pair and security group")
     vpc_id = get_default_vpc(ec2)
     subnet_id = get_default_subnet(ec2, vpc_id)
-
-    print("Creating an SSH key pair...")
     key_path = create_key_pair(ec2, options["name"], state)
-    print("Creating the demo security group...")
     group_id = create_security_group(ec2, vpc_id, options["ssh_cidr"], state)
 
-    print("Resolving the latest Amazon Linux 2023 AMI...")
+    step(4, 7, "Launching EC2 and waiting for SSH")
+    print("Resolving the latest Amazon Linux 2023 AMI...", flush=True)
     image_id = find_ami(ssm)
-    print("Launching {} ({})...".format(options["name"], options["instance_type"]))
+    print("Launching {} ({})...".format(options["name"], options["instance_type"]), flush=True)
     instance_id = launch_instance(
         ec2,
         image_id,
@@ -458,9 +530,17 @@ def deploy(options: Dict[str, Any]) -> None:
     state["public_ip"] = public_ip
     save_state(state)
     wait_for_ssh(public_ip)
-    deploy_to_instance(public_ip, key_path, options)
 
-    print("\nShanks Bot is ready: http://{}/".format(public_ip))
+    step(5, 7, "Uploading the frontend, backend, and deployment files")
+    upload_app_files(public_ip, key_path)
+
+    step(6, 7, "Provisioning EC2 packages, Ollama, model, API, and Apache")
+    provision_ec2(public_ip, key_path, options)
+
+    step(7, 7, "Verifying /api/health")
+    verify_deployment(public_ip, key_path, options["model"])
+
+    print("\nShanks Bot is ready: http://{}/".format(public_ip), flush=True)
     print("SSH: ssh -i {} ec2-user@{}".format(key_path, public_ip))
     print("Deployment state: {}".format(STATE_PATH))
     print("When finished, run: python deploy.py --destroy")
@@ -472,6 +552,34 @@ def resource_is_gone(error: Exception, missing_code: str) -> bool:
     return response.get("Error", {}).get("Code") == missing_code
 
 
+def wait_for_instance_termination(ec2: Any, instance_id: str, timeout_seconds: int = 600) -> None:
+    # Poll EC2 with a heartbeat instead of waiting silently on a long AWS waiter.
+    deadline = time.monotonic() + timeout_seconds
+    next_update = time.monotonic() + 15
+    while time.monotonic() < deadline:
+        try:
+            response = ec2.describe_instances(InstanceIds=[instance_id])
+        except Exception as error:
+            if resource_is_gone(error, "InvalidInstanceID.NotFound"):
+                print("The instance is no longer present.", flush=True)
+                return
+            raise
+
+        reservations = response.get("Reservations", [])
+        if not reservations or not reservations[0].get("Instances"):
+            print("The instance is no longer present.", flush=True)
+            return
+        state = reservations[0]["Instances"][0]["State"]["Name"]
+        if state == "terminated":
+            print("Instance termination confirmed.", flush=True)
+            return
+        if time.monotonic() >= next_update:
+            print("Still waiting for EC2 termination (current state: {})...".format(state), flush=True)
+            next_update = time.monotonic() + 15
+        time.sleep(5)
+    raise RuntimeError("The EC2 instance did not terminate before the wait timed out.")
+
+
 def destroy(args: argparse.Namespace) -> None:
     # Read saved IDs so teardown removes only resources this script created.
     try:
@@ -480,30 +588,53 @@ def destroy(args: argparse.Namespace) -> None:
         raise RuntimeError("Install AWS automation packages with: pip install -r deploy/requirements.txt") from error
 
     state = load_state()
-    print("This will remove the saved Shanks Bot deployment:")
+    print("This will remove the saved Shanks Bot deployment:", flush=True)
     print("  Instance: {}".format(state.get("instance_id") or "none"))
     print("  Security group: {}".format(state.get("security_group_id") or "none"))
-    print("  Region: {}".format(state["region"]))
+    print("  Region: {}".format(state["region"]), flush=True)
     if not args.yes and input("Continue? Type 'yes' to confirm: ").strip().lower() != "yes":
-        print("Destroy cancelled.")
+        print("Destroy cancelled.", flush=True)
         return
 
+    print(
+        "Teardown checklist:\n"
+        "  1. Request EC2 instance termination\n"
+        "  2. Wait for termination\n"
+        "  3. Delete the security group\n"
+        "  4. Delete the key pair and local state",
+        flush=True,
+    )
     session = boto3.Session(region_name=state["region"])
     session.client("sts").get_caller_identity()
     ec2 = session.client("ec2")
     instance_id = state.get("instance_id")
+    termination_requested = False
+
+    step(1, 4, "Terminating EC2 instance")
     if instance_id:
         try:
             details = ec2.describe_instances(InstanceIds=[instance_id])
             instance = details["Reservations"][0]["Instances"][0]
             if instance["State"]["Name"] != "terminated":
                 ec2.terminate_instances(InstanceIds=[instance_id])
-                ec2.get_waiter("instance_terminated").wait(InstanceIds=[instance_id])
-            print("Instance terminated.")
+                termination_requested = True
+                print("Termination requested for {}.".format(instance_id), flush=True)
+            else:
+                print("Instance is already terminated.", flush=True)
         except Exception as error:
             if not resource_is_gone(error, "InvalidInstanceID.NotFound"):
                 raise
+            print("Instance was already removed.", flush=True)
+    else:
+        print("No instance ID was saved; skipping.", flush=True)
 
+    step(2, 4, "Waiting for termination")
+    if termination_requested:
+        wait_for_instance_termination(ec2, instance_id)
+    else:
+        print("No termination wait is needed.", flush=True)
+
+    step(3, 4, "Deleting security group")
     group_id = state.get("security_group_id")
     if group_id:
         try:
@@ -512,7 +643,11 @@ def destroy(args: argparse.Namespace) -> None:
         except Exception as error:
             if not resource_is_gone(error, "InvalidGroup.NotFound"):
                 raise
+            print("Security group was already removed.", flush=True)
+    else:
+        print("No security group ID was saved; skipping.", flush=True)
 
+    step(4, 4, "Deleting key pair and local state")
     key_name = state.get("key_name")
     if key_name:
         try:
@@ -521,6 +656,9 @@ def destroy(args: argparse.Namespace) -> None:
         except Exception as error:
             if not resource_is_gone(error, "InvalidKeyPair.NotFound"):
                 raise
+            print("EC2 key pair was already removed.", flush=True)
+    else:
+        print("No key pair name was saved; skipping.", flush=True)
 
     key_path = state.get("key_path")
     if key_path:
@@ -530,7 +668,7 @@ def destroy(args: argparse.Namespace) -> None:
         if local_key_path.exists():
             local_key_path.unlink()
     STATE_PATH.unlink(missing_ok=True)
-    print("Deployment removed. Check the AWS console for any manually created resources.")
+    print("Deployment removed. Check the AWS console for any manually created resources.", flush=True)
 
 
 def main() -> int:
